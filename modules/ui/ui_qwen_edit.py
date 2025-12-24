@@ -203,6 +203,9 @@ def create_qwen_edit():
                          print("ERROR: No input image provided")
                          return None, seed
                     
+                    # Ensure RGB (remove alpha channel if present)
+                    input_image_pil = input_image_pil.convert("RGB")
+                    
                     # Calculate megapixels based on default (can be made configurable)
                     # We start with original dimensions
                     width, height = input_image_pil.size
