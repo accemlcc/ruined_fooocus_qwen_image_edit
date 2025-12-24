@@ -226,6 +226,25 @@ def create_qwen_edit():
                     tensor_height = input_image_tensor.shape[1]
                     tensor_width = input_image_tensor.shape[2]
                     
+                    # Qwen VL requires dimensions to be multiples of 28 (14*2)
+                    # Resize if not divisible
+                    if tensor_height % 28 != 0 or tensor_width % 28 != 0:
+                        new_h = (tensor_height // 28) * 28
+                        new_w = (tensor_width // 28) * 28
+                        if new_h < 28: new_h = 28
+                        if new_w < 28: new_w = 28
+                        
+                        input_image_tensor = torch.nn.functional.interpolate(
+                            input_image_tensor.permute(0, 3, 1, 2), # BHWC -> BCHW
+                            size=(new_h, new_w), 
+                            mode="bicubic", 
+                            align_corners=False
+                        ).permute(0, 2, 3, 1) # BCHW -> BHWC
+                        
+                        tensor_height = new_h
+                        tensor_width = new_w
+                        print(f"Resized image to {tensor_width}x{tensor_height} for Qwen VL compatibility")
+                    
                     # Text encoding with Vision - Use Plus node for proper instruction templates
                     conditions = clean_prompt_cond_caches()
                     conditions["+"]["cache"] = TextEncodeQwenImageEditPlus().execute(
