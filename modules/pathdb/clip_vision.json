@@ -8,5 +8,10 @@
         "url": "https://huggingface.co/calcuis/wan-gguf/resolve/main/clip_vision_h_fp8_e4m3fn.safetensors",
         "path": "path_clip_vision",
         "filename": "clip_vision_h_fp8_e4m3fn.safetensors"
+    },
+    "clip_vision/qwen_2.5_vl_7b_edit-mmproj-f16.gguf": {
+        "url": "https://huggingface.co/ggml-org/Qwen2.5-VL-7B-Instruct-GGUF/resolve/main/Qwen2.5-VL-7B-Instruct-mmproj-f16.gguf",
+        "path": "path_clip_vision",
+        "filename": "qwen_2.5_vl_7b_edit-mmproj-f16.gguf"
     }
 }

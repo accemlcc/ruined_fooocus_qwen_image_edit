@@ -94,6 +94,7 @@ from modules.imagebrowser import ImageBrowser
 import modules.ui.ui_image_gallery as ui_image_gallery
 import modules.ui.ui_llama_chat as ui_llama_chat
 import modules.ui.ui_settings as ui_settings
+import modules.ui.ui_qwen_edit as ui_qwen_edit
 
 from PIL import Image
 
@@ -138,11 +139,12 @@ def launch_app(args):
     # Create the image gallery from the new module
     app_image_browser = ui_image_gallery.create_image_gallery()
     app_llama_chat = ui_llama_chat.create_chat()
+    app_qwen_edit = ui_qwen_edit.create_qwen_edit()
     app_settings = ui_settings.create_settings()
 
     main_tabs = gr.TabbedInterface(
-        [shared.gradio_root, app_image_browser, app_llama_chat, app_settings],
-        [t("Main"), t("Image browser"), t("Chat bots"), t("Settings")],
+        [shared.gradio_root, app_image_browser, app_llama_chat, app_qwen_edit, app_settings],
+        [t("Main"), t("Image browser"), t("Chat bots"), t("Qwen Image Edit"), t("Settings")],
         theme=theme,
         title="RuinedFooocus " + version.version,
         css=modules.html.css,
