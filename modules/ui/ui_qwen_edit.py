@@ -35,8 +35,13 @@ def create_qwen_edit():
             
             with gr.Row():
                 # Gradio 5+ uses ImageEditor for sketching/inpainting
-                input_image = gr.ImageEditor(label="Input Image", type="pil", height=600)
+                input_image = gr.ImageEditor(label="Input Image (Canvas)", type="pil", height=600)
                 result = gr.Image(label="Output Image", type="pil", height=600, show_label=True)
+            
+            with gr.Accordion("Reference Images (Optional)", open=False):
+                with gr.Row():
+                    input_image_2 = gr.Image(label="Reference Image 2", type="pil", height=300)
+                    input_image_3 = gr.Image(label="Reference Image 3", type="pil", height=300)
             
             with gr.Row():
                 prompt = gr.Text(
@@ -96,6 +101,49 @@ def create_qwen_edit():
                         value="simple",
                     )
         
+        def process_image_input(img_input, target_megapixels=1.0):
+             if img_input is None:
+                 return None
+             
+             # Convert to RGB
+             img_pil = img_input.convert("RGB")
+             
+             # Calculate megapixels
+             width, height = img_pil.size
+             megapixels = (width * height) / (1024 * 1024)
+             
+             # Convert to Tensor
+             img_np = np.array(img_pil).astype(np.float32) / 255.0
+             img_tensor = torch.from_numpy(img_np)[None,]
+             
+             # Scale
+             img_tensor = ImageScaleToTotalPixels().execute(
+                image=img_tensor,
+                upscale_method="bicubic",
+                megapixels=megapixels,
+                resolution_steps=1
+             )[0]
+             
+             # Align to 56 grid
+             # Qwen VL (28) + VAE (8) -> LCM 56
+             h = img_tensor.shape[1]
+             w = img_tensor.shape[2]
+             
+             if h % 56 != 0 or w % 56 != 0:
+                new_h = (h // 56) * 56
+                new_w = (w // 56) * 56
+                if new_h < 56: new_h = 56
+                if new_w < 56: new_w = 56
+                
+                img_tensor = torch.nn.functional.interpolate(
+                    img_tensor.permute(0, 3, 1, 2),
+                    size=(new_h, new_w),
+                    mode="bicubic",
+                    align_corners=False
+                ).permute(0, 2, 3, 1)
+             
+             return img_tensor
+
         def infer(
             image_input, # Accepts dict from ImageEditor
             prompt,
@@ -106,6 +154,8 @@ def create_qwen_edit():
             num_inference_steps=50,
             sampler_name="euler",
             scheduler="simple",
+            image_input_2=None,
+            image_input_3=None
         ):
             """
             Generates an edited image using Qwen-Image-Edit.
@@ -197,60 +247,19 @@ def create_qwen_edit():
             # Enable inference mode to avoid gradient issues with VAE and other components
             with torch.inference_mode():
                 try:
-                    # Get the input image
-                    # input_image_pil is already a PIL image from gr.Image
-                    input_image_pil = image
-                    
-                    if input_image_pil is None:
+                    # Process Main Image (Image 1)
+                    input_image_tensor = process_image_input(image)
+                    if input_image_tensor is None:
                          print("ERROR: No input image provided")
                          return None, seed
-                    
-                    # Ensure RGB (remove alpha channel if present)
-                    input_image_pil = input_image_pil.convert("RGB")
-                    
-                    # Calculate megapixels based on default (can be made configurable)
-                    # We start with original dimensions
-                    width, height = input_image_pil.size
-                    megapixels = (width * height) / (1024 * 1024)
-                    
-                    # Convert PIL to tensor
-                    input_image_np = np.array(input_image_pil).astype(np.float32) / 255.0
-                    input_image_tensor = torch.from_numpy(input_image_np)[None,]
-                    
-                    # Scale image if needed
-                    # We always scale the reference image for text encoding
-                    input_image_tensor = ImageScaleToTotalPixels().execute(
-                        image=input_image_tensor,
-                        upscale_method="bicubic",
-                        megapixels=megapixels,
-                        resolution_steps=1
-                    )[0]
-                    
-                    # Update dimensions to match the scaled tensor
-                    # Tensor shape is [batch, height, width, channels]
+
                     tensor_height = input_image_tensor.shape[1]
                     tensor_width = input_image_tensor.shape[2]
-                    
-                    # Qwen VL requires dimensions to be multiples of 28 (14*2)
-                    # VAE requires dimensions to be multiples of 8
-                    # LCM(28, 8) = 56
-                    # Resize if not divisible by 56
-                    if tensor_height % 56 != 0 or tensor_width % 56 != 0:
-                        new_h = (tensor_height // 56) * 56
-                        new_w = (tensor_width // 56) * 56
-                        if new_h < 56: new_h = 56
-                        if new_w < 56: new_w = 56
-                        
-                        input_image_tensor = torch.nn.functional.interpolate(
-                            input_image_tensor.permute(0, 3, 1, 2), # BHWC -> BCHW
-                            size=(new_h, new_w), 
-                            mode="bicubic", 
-                            align_corners=False
-                        ).permute(0, 2, 3, 1) # BCHW -> BHWC
-                        
-                        tensor_height = new_h
-                        tensor_width = new_w
-                        print(f"Resized image to {tensor_width}x{tensor_height} for Qwen VL & VAE compatibility")
+                    print(f"Main image shape: {tensor_width}x{tensor_height}")
+
+                    # Process Reference Images (Image 2 & 3)
+                    input_image_tensor_2 = process_image_input(image_input_2)
+                    input_image_tensor_3 = process_image_input(image_input_3)
                     
                     # Text encoding with Vision - Use Plus node for proper instruction templates
                     conditions = clean_prompt_cond_caches()
@@ -258,7 +267,9 @@ def create_qwen_edit():
                         clip=pipeline.xl_base_patched.clip,
                         prompt=prompt,
                         vae=pipeline.xl_base_patched.vae,
-                        image1=input_image_tensor
+                        image1=input_image_tensor,
+                        image2=input_image_tensor_2,
+                        image3=input_image_tensor_3
                     )[0]
                     
                     # Negative prompt - Pass separate negative prompt
@@ -266,7 +277,9 @@ def create_qwen_edit():
                         clip=pipeline.xl_base_patched.clip,
                         prompt=negative_prompt, # Use the negative prompt from UI
                         vae=pipeline.xl_base_patched.vae,
-                        image1=input_image_tensor
+                        image1=input_image_tensor,
+                        image2=input_image_tensor_2,
+                        image3=input_image_tensor_3
                     )[0]
                     
                     # --- Mask / Inpainting Handling ---
@@ -396,6 +409,8 @@ def create_qwen_edit():
                 num_inference_steps,
                 sampler_name,
                 scheduler,
+                input_image_2,
+                input_image_3
             ],
             outputs=[result, seed],
         )
