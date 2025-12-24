@@ -9,7 +9,7 @@ import shared
 try:
     from comfy_extras.nodes_qwen import TextEncodeQwenImageEdit, TextEncodeQwenImageEditPlus
     from comfy_extras.nodes_post_processing import ImageScaleToTotalPixels
-    from nodes import VAEDecode, EmptyLatentImage, KSampler
+    from nodes import VAEDecode, VAEEncode, EmptyLatentImage, KSampler, SetLatentNoiseMask
     from modules.pipeline_utils import clean_prompt_cond_caches
     HAS_QWEN_NODES = True
 except Exception as e:
@@ -34,19 +34,27 @@ def create_qwen_edit():
             gr.Markdown("[Qwen-Image-Edit](https://github.com/QwenLM/Qwen-Image) integration for RuinedFooocus")
             
             with gr.Row():
-                with gr.Column():
-                    input_image = gr.Image(label="Input Image", show_label=False, type="pil", interactive=True)
-                
-                # Output also as Image for better single-image view
-                result = gr.Image(label="Result", show_label=False, type="pil", interactive=False)
+                input_image = gr.Image(label="Input Image", type="pil", height=600, tool="sketch")
+                result = gr.Image(label="Output Image", type="pil", height=600, show_label=True)
             
             with gr.Row():
                 prompt = gr.Text(
                     label="Prompt",
-                    show_label=False,
-                    placeholder="describe the edit instruction",
-                    container=False,
+                    placeholder="Describe the edit...",
+                    lines=1,
+                    max_lines=1,
                 )
+                
+            with gr.Row():
+                 negative_prompt = gr.Text(
+                    label="Negative Prompt",
+                    placeholder="Describe what NOT to generate...",
+                    lines=1,
+                    max_lines=1,
+                    value="bad quality, blurry, ugly, deformed"
+                )
+
+            with gr.Row():
                 run_button = gr.Button("Edit!", variant="primary")
 
             with gr.Accordion("Advanced Settings", open=False):
@@ -92,8 +100,9 @@ def create_qwen_edit():
                     )
         
         def infer(
-            image, # Changed from images to image
+            image_input, # Changed to accept dict or PIL
             prompt,
+            negative_prompt, # Added negative prompt
             seed=42,
             randomize_seed=False,
             true_guidance_scale=1.0,
@@ -107,12 +116,22 @@ def create_qwen_edit():
             if randomize_seed:
                 seed = random.randint(0, MAX_SEED)
             
+            # Extract Image and Mask from input
+            # gr.Image(tool="sketch") returns a dict: {'image': PIL, 'mask': PIL}
+            if isinstance(image_input, dict):
+                image = image_input.get('image')
+                mask = image_input.get('mask')
+            else:
+                image = image_input
+                mask = None
+
             # Use image directly (it's a single PIL image now)
             pil_images = [image] if image is not None else []
+            pil_masks = [mask] if mask is not None else []
 
             if len(pil_images) == 0:
                 print("ERROR: No input image provided")
-                return [], seed
+                return None, seed
             
             if not HAS_QWEN_NODES:
                 print("ERROR: Qwen-Image-Edit nodes not available")
@@ -186,6 +205,7 @@ def create_qwen_edit():
                     input_image_tensor = torch.from_numpy(input_image_np)[None,]
                     
                     # Scale image if needed
+                    # We always scale the reference image for text encoding
                     input_image_tensor = ImageScaleToTotalPixels().execute(
                         image=input_image_tensor,
                         upscale_method="bicubic",
@@ -207,20 +227,66 @@ def create_qwen_edit():
                         image1=input_image_tensor
                     )[0]
                     
-                    # Negative prompt
+                    # Negative prompt - Pass separate negative prompt
                     conditions["-"]["cache"] = TextEncodeQwenImageEditPlus().execute(
                         clip=pipeline.xl_base_patched.clip,
-                        prompt=" ",
+                        prompt=negative_prompt, # Use the negative prompt from UI
                         vae=pipeline.xl_base_patched.vae,
                         image1=input_image_tensor
                     )[0]
                     
-                    # Create empty latent with CORRECT dimensions from scaled tensor
-                    latent = EmptyLatentImage().generate(
-                        width=tensor_width,
-                        height=tensor_height,
-                        batch_size=1
-                    )[0]
+                    # --- Mask / Inpainting Handling ---
+                    latent = None
+                    
+                    if mask is not None:
+                        print("Logic: Mask provided -> Using Inpainting (VAEEncode + SetLatentNoiseMask)")
+                        
+                        # 1. Prepare Mask Tensor
+                        # Convert PIL mask to tensor (single channel)
+                        mask_np = np.array(mask.convert("L")).astype(np.float32) / 255.0
+                        mask_tensor = torch.from_numpy(mask_np)[None, None, :] # [1, 1, H, W] for VAE Encode mask expected [B,H,W] or similar?
+                        # comfy VAEEncode doesn't take mask, SetLatentNoiseMask does.
+                        # SetLatentNoiseMask expects mask in [1, H, W] format typically.
+                        mask_tensor = torch.from_numpy(mask_np)[None, :]
+                        
+                        # 2. Resize Mask to match Scaled Image Tensor Dimensions
+                        # Use torch.nn.functional.interpolate
+                        # Input to interpolate needs to be [B, C, H, W]
+                        mask_tensor_4d = mask_tensor.unsqueeze(0) # [1, 1, H, W]
+                        # Scale to tensor_height, tensor_width
+                        mask_scaled_4d = torch.nn.functional.interpolate(
+                            mask_tensor_4d, size=(tensor_height, tensor_width), mode="bilinear", align_corners=False
+                        )
+                        mask_scaled = mask_scaled_4d.squeeze(0) # [1, H, W] back to 3D for node
+                        
+                        # 3. Encode Original Image to Latent
+                        # VAEEncode needs [B, H, W, C] image
+                        # input_image_tensor is already [1, H, W, 3] and scaled
+                        latent_encoded = VAEEncode().encode(
+                            vae=pipeline.xl_base_patched.vae,
+                            pixels=input_image_tensor
+                        )[0]
+                        
+                        # 4. Apply Mask to Latent
+                        # SetLatentNoiseMask takes {'samples': ...} and mask
+                        latent = SetLatentNoiseMask().set_mask(
+                            samples=latent_encoded,
+                            mask=mask_scaled
+                        )[0]
+                        
+                        # Denoise should be < 1.0 for inpainting usually? 
+                        # Actually for Qwen edit with mask, we want full generation in masked area.
+                        # Standard inpaint workflow uses denoise=1.0 on masked area.
+                        
+                    else:
+                        print("Logic: No mask provided -> Using Full Edit (EmptyLatentImage)")
+                        # Create empty latent with CORRECT dimensions from scaled tensor
+                        latent = EmptyLatentImage().generate(
+                            width=tensor_width,
+                            height=tensor_height,
+                            batch_size=1
+                        )[0]
+                    
                     
                     # Setup generator for reproducibility
                     torch.manual_seed(seed)
@@ -236,7 +302,7 @@ def create_qwen_edit():
                         positive=conditions["+"]["cache"],
                         negative=conditions["-"]["cache"],
                         latent_image=latent,
-                        denoise=1.0
+                        denoise=1.0 # Denoise 1.0 is standard for full generation or full inpaint
                     )[0]
                     
                     # Decode
