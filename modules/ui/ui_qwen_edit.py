@@ -276,8 +276,17 @@ def create_qwen_edit():
                         print("Logic: Mask provided -> Using Inpainting (VAEEncode + SetLatentNoiseMask)")
                         
                         # 1. Prepare Mask Tensor
-                        # Convert PIL mask to tensor (single channel)
-                        mask_np = np.array(mask.convert("L")).astype(np.float32) / 255.0
+                        # Extract Alpha channel for mask (Gradio layers are RGBA)
+                        if mask.mode == 'RGBA':
+                            alpha = mask.split()[-1]
+                        else:
+                            # Fallback if not RGBA (e.g. RGB) - convert L
+                            alpha = mask.convert("L")
+                            
+                        mask_np = np.array(alpha).astype(np.float32) / 255.0
+                        # Binarize mask: anything painted (alpha > 0) becomes 1.0
+                        mask_np[mask_np > 0.1] = 1.0
+                        mask_np[mask_np <= 0.1] = 0.0
                         
                         # 2. Resize Mask to Scaled Image Tensor Dimensions first to match image content
                         mask_tensor = torch.from_numpy(mask_np)[None, None, :] # [1, 1, H, W]
