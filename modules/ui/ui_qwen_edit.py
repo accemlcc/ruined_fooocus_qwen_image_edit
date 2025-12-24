@@ -360,6 +360,7 @@ def create_qwen_edit():
             inputs=[
                 input_image, # Changed from input_images to input_image
                 prompt,
+                negative_prompt, # Added to match infer signature
                 seed,
                 randomize_seed,
                 true_guidance_scale,
