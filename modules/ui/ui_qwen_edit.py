@@ -47,12 +47,14 @@ def create_qwen_edit():
                 )
                 
             with gr.Row():
+                with gr.Row():
                  negative_prompt = gr.Text(
                     label="Negative Prompt",
                     placeholder="Describe what NOT to generate...",
                     lines=1,
                     max_lines=1,
-                    value="bad quality, blurry, ugly, deformed"
+                    value="bad quality, blurry, ugly, deformed",
+                    interactive=True
                 )
 
             with gr.Row():
