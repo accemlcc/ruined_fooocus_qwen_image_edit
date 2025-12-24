@@ -34,7 +34,8 @@ def create_qwen_edit():
             gr.Markdown("[Qwen-Image-Edit](https://github.com/QwenLM/Qwen-Image) integration for RuinedFooocus")
             
             with gr.Row():
-                input_image = gr.Image(label="Input Image", type="pil", height=600, tool="sketch")
+                # Gradio 5+ uses ImageEditor for sketching/inpainting
+                input_image = gr.ImageEditor(label="Input Image", type="pil", height=600)
                 result = gr.Image(label="Output Image", type="pil", height=600, show_label=True)
             
             with gr.Row():
@@ -58,16 +59,10 @@ def create_qwen_edit():
                 run_button = gr.Button("Edit!", variant="primary")
 
             with gr.Accordion("Advanced Settings", open=False):
-                seed = gr.Slider(
-                    label="Seed",
-                    minimum=0,
-                    maximum=MAX_SEED,
-                    step=1,
-                    value=0,
-                )
-
-                randomize_seed = gr.Checkbox(label="Randomize seed", value=True)
-
+                with gr.Row():
+                    seed = gr.Number(label="Seed", value=42, precision=0)
+                    randomize_seed = gr.Checkbox(label="Randomize seed", value=False)
+                
                 with gr.Row():
                     true_guidance_scale = gr.Slider(
                         label="True guidance scale",
@@ -100,9 +95,9 @@ def create_qwen_edit():
                     )
         
         def infer(
-            image_input, # Changed to accept dict or PIL
+            image_input, # Accepts dict from ImageEditor
             prompt,
-            negative_prompt, # Added negative prompt
+            negative_prompt, 
             seed=42,
             randomize_seed=False,
             true_guidance_scale=1.0,
@@ -116,12 +111,25 @@ def create_qwen_edit():
             if randomize_seed:
                 seed = random.randint(0, MAX_SEED)
             
-            # Extract Image and Mask from input
-            # gr.Image(tool="sketch") returns a dict: {'image': PIL, 'mask': PIL}
+            # Extract Image and Mask from ImageEditor output
+            # Gradio 5 ImageEditor returns: {'background': PIL, 'layers': [PIL], 'composite': PIL}
             if isinstance(image_input, dict):
-                image = image_input.get('image')
-                mask = image_input.get('mask')
+                image = image_input.get('background')
+                
+                # Check for layers (masks)
+                layers = image_input.get('layers', [])
+                mask = None
+                if layers and len(layers) > 0:
+                    # Use the first layer as mask
+                    # Layers are usually RGBA, alpha channel or non-transparent pixels indicate mask
+                    mask_layer = layers[0]
+                    # Check if layer is not empty/fully transparent
+                    if mask_layer:
+                        # Convert to grayscale to check for content
+                        if mask_layer.getbbox(): # Returns None if image is empty
+                            mask = mask_layer
             else:
+                # Fallback or direct image
                 image = image_input
                 mask = None
 
