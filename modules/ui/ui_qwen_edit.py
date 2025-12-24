@@ -76,6 +76,20 @@ def create_qwen_edit():
                         step=1,
                         value=40,
                     )
+                
+                with gr.Row():
+                    sampler_name = gr.Dropdown(
+                        label="Sampler",
+                        choices=["euler", "euler_ancestral", "heun", "dpm_2", "dpm_2_ancestral", 
+                                 "lcm", "dpmpp_2m", "dpmpp_sde", "dpmpp_2m_sde", "dpmpp_3m_sde"],
+                        value="euler",
+                    )
+                    
+                    scheduler = gr.Dropdown(
+                        label="Scheduler",
+                        choices=["normal", "karras", "exponential", "sgm_uniform", "simple", "ddim_uniform"],
+                        value="simple",
+                    )
         
         def infer(
             image, # Changed from images to image
@@ -84,6 +98,8 @@ def create_qwen_edit():
             randomize_seed=False,
             true_guidance_scale=1.0,
             num_inference_steps=50,
+            sampler_name="euler",
+            scheduler="simple",
         ):
             """
             Generates an edited image using Qwen-Image-Edit.
@@ -215,8 +231,8 @@ def create_qwen_edit():
                         seed=seed,
                         steps=num_inference_steps,
                         cfg=true_guidance_scale,
-                        sampler_name="euler",
-                        scheduler="simple", # Changed to simple as requested
+                        sampler_name=sampler_name,
+                        scheduler=scheduler,
                         positive=conditions["+"]["cache"],
                         negative=conditions["-"]["cache"],
                         latent_image=latent,
@@ -252,6 +268,8 @@ def create_qwen_edit():
                 randomize_seed,
                 true_guidance_scale,
                 num_inference_steps,
+                sampler_name,
+                scheduler,
             ],
             outputs=[result, seed],
         )
