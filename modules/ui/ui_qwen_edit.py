@@ -232,12 +232,14 @@ def create_qwen_edit():
                     tensor_width = input_image_tensor.shape[2]
                     
                     # Qwen VL requires dimensions to be multiples of 28 (14*2)
-                    # Resize if not divisible
-                    if tensor_height % 28 != 0 or tensor_width % 28 != 0:
-                        new_h = (tensor_height // 28) * 28
-                        new_w = (tensor_width // 28) * 28
-                        if new_h < 28: new_h = 28
-                        if new_w < 28: new_w = 28
+                    # VAE requires dimensions to be multiples of 8
+                    # LCM(28, 8) = 56
+                    # Resize if not divisible by 56
+                    if tensor_height % 56 != 0 or tensor_width % 56 != 0:
+                        new_h = (tensor_height // 56) * 56
+                        new_w = (tensor_width // 56) * 56
+                        if new_h < 56: new_h = 56
+                        if new_w < 56: new_w = 56
                         
                         input_image_tensor = torch.nn.functional.interpolate(
                             input_image_tensor.permute(0, 3, 1, 2), # BHWC -> BCHW
@@ -248,7 +250,7 @@ def create_qwen_edit():
                         
                         tensor_height = new_h
                         tensor_width = new_w
-                        print(f"Resized image to {tensor_width}x{tensor_height} for Qwen VL compatibility")
+                        print(f"Resized image to {tensor_width}x{tensor_height} for Qwen VL & VAE compatibility")
                     
                     # Text encoding with Vision - Use Plus node for proper instruction templates
                     conditions = clean_prompt_cond_caches()
@@ -276,15 +278,55 @@ def create_qwen_edit():
                         # 1. Prepare Mask Tensor
                         # Convert PIL mask to tensor (single channel)
                         mask_np = np.array(mask.convert("L")).astype(np.float32) / 255.0
-                        mask_tensor = torch.from_numpy(mask_np)[None, None, :] # [1, 1, H, W] for VAE Encode mask expected [B,H,W] or similar?
-                        # comfy VAEEncode doesn't take mask, SetLatentNoiseMask does.
-                        # SetLatentNoiseMask expects mask in [1, H, W] format typically.
-                        mask_tensor = torch.from_numpy(mask_np)[None, :]
                         
-                        # 2. Resize Mask to match Scaled Image Tensor Dimensions
-                        # Use torch.nn.functional.interpolate
-                        # Input to interpolate needs to be [B, C, H, W]
-                        mask_tensor_4d = mask_tensor.unsqueeze(0) # [1, 1, H, W]
+                        # 2. Resize Mask to Scaled Image Tensor Dimensions first to match image content
+                        mask_tensor = torch.from_numpy(mask_np)[None, None, :] # [1, 1, H, W]
+                        
+                        mask_tensor = torch.nn.functional.interpolate(
+                            mask_tensor, 
+                            size=(tensor_height, tensor_width), 
+                            mode="bilinear", # Use bilinear for initial resize to match image
+                            align_corners=False
+                        )
+
+                        # 3. Resize Mask to LATENT Dimensions for SetLatentNoiseMask
+                        # VAE downscale factor is 8
+                        latent_h = tensor_height // 8
+                        latent_w = tensor_width // 8
+                        
+                        mask_tensor = torch.nn.functional.interpolate(
+                            mask_tensor,
+                            size=(latent_h, latent_w),
+                            mode="bicubic", # Downscale smoothly
+                            align_corners=False
+                        )
+                        
+                        # SetLatentNoiseMask expects [1, H, W] (no channel dim, or channel=1 implicit)
+                        # ComfyUI usually handles [1, H, W] or [1, 1, H, W]. Let's keep 4D to be safe or squeeze? 
+                        # Looking at Comfy source, it reshapes to (-1, 1, H, W). So 4D [1, 1, H, W] is perfect.
+                        
+                        # Binarize/Clamp mask after interpolation to arguably be cleaner, or keep soft for soft inpainting?
+                        # Soft inpainting is usually better.
+                        mask_tensor = torch.clamp(mask_tensor, 0.0, 1.0) # Clamp
+                        
+                        # Squeeze to [1, H, W] as generic set_mask usually expects 3D or 4D. 
+                        # Let's check SetLatentNoiseMask usage in standard nodes.
+                        # It takes 'mask'. In standard python usage it might handle 3D.
+                        # Let's just pass the 4D tensor, SetLatentNoiseMask source says:
+                        # s["noise_mask"] = mask.reshape((-1, 1, mask.shape[-2], mask.shape[-1]))
+                        # So any shape that can reshape to that is fine. [1, 1, H, W] is safe.
+
+                        # VAE Encode
+                        latent = VAEEncode().encode(
+                            vae=pipeline.xl_base_patched.vae,
+                            pixels=input_image_tensor
+                        )[0]
+                        
+                        # Set Mask
+                        latent = SetLatentNoiseMask().set_mask(
+                            samples=latent,
+                            mask=mask_tensor
+                        )[0]
                         # Scale to tensor_height, tensor_width
                         mask_scaled_4d = torch.nn.functional.interpolate(
                             mask_tensor_4d, size=(tensor_height, tensor_width), mode="bilinear", align_corners=False
