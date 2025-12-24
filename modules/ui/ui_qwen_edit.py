@@ -327,31 +327,7 @@ def create_qwen_edit():
                             samples=latent,
                             mask=mask_tensor
                         )[0]
-                        # Scale to tensor_height, tensor_width
-                        mask_scaled_4d = torch.nn.functional.interpolate(
-                            mask_tensor_4d, size=(tensor_height, tensor_width), mode="bilinear", align_corners=False
-                        )
-                        mask_scaled = mask_scaled_4d.squeeze(0) # [1, H, W] back to 3D for node
-                        
-                        # 3. Encode Original Image to Latent
-                        # VAEEncode needs [B, H, W, C] image
-                        # input_image_tensor is already [1, H, W, 3] and scaled
-                        latent_encoded = VAEEncode().encode(
-                            vae=pipeline.xl_base_patched.vae,
-                            pixels=input_image_tensor
-                        )[0]
-                        
-                        # 4. Apply Mask to Latent
-                        # SetLatentNoiseMask takes {'samples': ...} and mask
-                        latent = SetLatentNoiseMask().set_mask(
-                            samples=latent_encoded,
-                            mask=mask_scaled
-                        )[0]
-                        
-                        # Denoise should be < 1.0 for inpainting usually? 
-                        # Actually for Qwen edit with mask, we want full generation in masked area.
-                        # Standard inpaint workflow uses denoise=1.0 on masked area.
-                        
+
                     else:
                         print("Logic: No mask provided -> Using Full Edit (EmptyLatentImage)")
                         # Create empty latent with CORRECT dimensions from scaled tensor
